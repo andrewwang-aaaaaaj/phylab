@@ -10,7 +10,7 @@ PhyLab 是一个为 **HarmonyOS 7（API 26）** 编写的离线传感器物理�
 >
 > Release 内含 `PhyLab-1.2.4-appgallery.app.zip`（解压后得到 `.app` 安装包）和完整的 1.2.4 版本特性说明。
 >
-> 历史测试版：[PhyLab 1.0.2](https://github.com/andrewwang-aaaaaaj/phylab/releases/tag/v1.0.2)
+> 历史测试版：[PhyLab 1.0.3](https://github.com/andrewwang-aaaaaaj/phylab/releases/tag/v1.0.3) · [PhyLab 1.0.2](https://github.com/andrewwang-aaaaaaj/phylab/releases/tag/v1.0.2)
 
 ![PhyLab 真机截图](design/real-device-preview.png)
 
@@ -143,3 +143,4 @@ PhyLab/
 本项目以 [Apache License 2.0](LICENSE) 发布。
 
 phyphox 是 RWTH Aachen University 的商标；本项目是独立实现，不包含 phyphox 的代码或资源。
+
