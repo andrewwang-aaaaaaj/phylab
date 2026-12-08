@@ -23,6 +23,7 @@ struct ExperimentDetail {
   @State metrics: Metric[] = [];
   @State chartSeries: number[][] = [[]];
   @State running: boolean = false;
+  @State streaming: boolean = false;
   @State available: boolean = false;
   @State elapsed: number = 0;
   @State samples: number = 0;
@@ -34,6 +35,7 @@ struct ExperimentDetail {
   private uiTimer: number = -1;
   private sampleTimer: number = -1;
   private lastWall: number = 0;
+  private previewStartedAt: number = 0;
   private armedAt: number = 0;
   private phase: number = 0;
   private fallStart: number = 0;
@@ -74,10 +76,13 @@ struct ExperimentDetail {
       this.exp = findExperiment('freefall');
     }
     this.def = findSensorDef(this.exp.sensorKey);
-    this.hub.refresh();
-    this.available = this.hub.isAvailable(this.def.id);
     this.prepareHeadline();
     this.setMetrics();
+    this.hub.refresh();
+    this.available = this.hub.isAvailable(this.def.id);
+    if (this.available) {
+      this.startStreaming();
+    }
   }
 
   aboutToDisappear(): void {
@@ -86,6 +91,7 @@ struct ExperimentDetail {
     }
     this.hub.stop(this.def.id);
     this.clearTimers();
+    this.streaming = false;
   }
 
   private context(): common.UIAbilityContext {
@@ -159,6 +165,28 @@ struct ExperimentDetail {
     this.lastWall = Date.now();
   }
 
+  private startStreaming(): void {
+    if (this.streaming || this.running || !this.available) {
+      return;
+    }
+    this.resetState();
+    let interval: number = this.exp.id === 'freefall' ? 5000000 : 10000000;
+    let ok: boolean = this.hub.start(this.def, interval, (values: number[], ts: number) => {
+      this.onSample(values);
+    });
+    if (!ok) {
+      return;
+    }
+    this.streaming = true;
+    this.previewStartedAt = Date.now();
+    this.uiTimer = setInterval(() => {
+      this.elapsed = Date.now() - this.previewStartedAt;
+      this.setMetrics();
+      this.chartSeries = [this.chartBuffer.slice()];
+    }, 100);
+    this.setMetrics();
+  }
+
   private startExperiment(): void {
     if (this.running) {
       return;
@@ -166,6 +194,11 @@ struct ExperimentDetail {
     if (!this.available) {
       this.toast('此实验所需传感器在当前设备不可用');
       return;
+    }
+    if (this.streaming) {
+      this.hub.stop(this.def.id);
+      this.clearTimers();
+      this.streaming = false;
     }
     this.resetState();
     this.recorder.start(this.exp.name, [this.def], `实验 ${this.exp.id}`);
@@ -176,6 +209,7 @@ struct ExperimentDetail {
     if (!ok) {
       this.recorder.cancel();
       this.toast('传感器启动失败，请检查权限或稍后重试');
+      this.startStreaming();
       return;
     }
     this.running = true;
@@ -230,7 +264,9 @@ struct ExperimentDetail {
     }
     this.lastWall = Date.now();
     this.samples++;
-    this.recorder.add(this.def.key, values);
+    if (this.running) {
+      this.recorder.add(this.def.key, values);
+    }
     if (this.exp.id === 'freefall') {
       this.handleFreefall(values);
     } else if (this.exp.id === 'pendulum') {
@@ -359,6 +395,13 @@ struct ExperimentDetail {
     this.pushChart(this.tilt);
   }
 
+  private liveChartValue(): number {
+    if (this.chartBuffer.length === 0) {
+      return 0;
+    }
+    return this.chartBuffer[this.chartBuffer.length - 1];
+  }
+
   private setMetrics(): void {
     let list: Metric[] = [];
     if (this.exp.id === 'freefall') {
@@ -368,17 +411,37 @@ struct ExperimentDetail {
       } else if (this.phase === 2) {
         phaseText = '已捕获撞击';
       }
+      let live: number = this.liveChartValue();
       list.push({ label: '状态', value: phaseText, unit: '', tone: COLORS.cyan });
+      list.push({ label: '实时 |a|', value: live.toFixed(2), unit: 'm/s²', tone: COLORS.blue });
       list.push({ label: '失重时长', value: this.fallMs > 0 ? (this.fallMs / 1000).toFixed(3) : '待测', unit: 's', tone: COLORS.lime });
       list.push({ label: '冲击峰值', value: this.impactPeak > 0 ? this.impactPeak.toFixed(1) : '待测', unit: 'm/s²', tone: COLORS.rose });
       list.push({ label: '采样点', value: `${this.samples}`, unit: 'pts', tone: COLORS.textSecondary });
-      this.headlineValue = this.phase === 2 ? this.fallHeight.toFixed(3) : '待测';
+      if (this.phase === 2) {
+        this.headlineLabel = '下落高度';
+        this.headlineUnit = 'm';
+        this.headlineValue = this.fallHeight.toFixed(3);
+      } else {
+        this.headlineLabel = '实时 |a|';
+        this.headlineUnit = 'm/s²';
+        this.headlineValue = live.toFixed(2);
+      }
     } else if (this.exp.id === 'pendulum') {
+      let live: number = this.liveChartValue();
+      list.push({ label: '实时信号', value: live.toFixed(2), unit: 'm/s²', tone: COLORS.lime });
       list.push({ label: '周期 T', value: this.periodMs > 0 ? (this.periodMs / 1000).toFixed(4) : '待测', unit: 's', tone: COLORS.lime });
       list.push({ label: '频率 f', value: this.frequency > 0 ? this.frequency.toFixed(3) : '待测', unit: 'Hz', tone: COLORS.cyan });
       list.push({ label: '基线 |a|', value: this.baseline.toFixed(2), unit: 'm/s²', tone: COLORS.amber });
       list.push({ label: '采样点', value: `${this.samples}`, unit: 'pts', tone: COLORS.textSecondary });
-      this.headlineValue = this.periodMs > 0 ? (this.periodMs / 1000).toFixed(3) : '待测';
+      if (this.periodMs > 0) {
+        this.headlineLabel = '振动周期';
+        this.headlineUnit = 's';
+        this.headlineValue = (this.periodMs / 1000).toFixed(3);
+      } else {
+        this.headlineLabel = '实时信号';
+        this.headlineUnit = 'm/s²';
+        this.headlineValue = live.toFixed(2);
+      }
     } else if (this.exp.id === 'rotation') {
       list.push({ label: '当前转速', value: this.rpm.toFixed(1), unit: 'rpm', tone: COLORS.violet });
       list.push({ label: '峰值转速', value: this.peakRpm.toFixed(1), unit: 'rpm', tone: COLORS.rose });
@@ -397,6 +460,7 @@ struct ExperimentDetail {
       list.push({ label: '相对偏移', value: delta.toFixed(1), unit: 'μT', tone: COLORS.rose });
       list.push({ label: '峰值偏移', value: this.magPeak.toFixed(1), unit: 'μT', tone: COLORS.amber });
       list.push({ label: '判断', value: verdict, unit: '', tone: COLORS.cyan });
+      list.push({ label: '采样点', value: `${this.samples}`, unit: 'pts', tone: COLORS.textSecondary });
       this.headlineValue = this.currentMagneticTotal().toFixed(1);
     } else if (this.exp.id === 'barometer') {
       let trend: string = this.verticalSpeed > 0.3 ? '上升' : (this.verticalSpeed < -0.3 ? '下降' : '平稳');
@@ -410,6 +474,7 @@ struct ExperimentDetail {
       list.push({ label: 'X 向坡度', value: this.tiltX.toFixed(2), unit: '°', tone: COLORS.cyan });
       list.push({ label: 'Y 向坡度', value: this.tiltY.toFixed(2), unit: '°', tone: COLORS.lime });
       list.push({ label: '重力模长', value: this.gravityTotal.toFixed(2), unit: 'm/s²', tone: COLORS.textSecondary });
+      list.push({ label: '采样点', value: `${this.samples}`, unit: 'pts', tone: COLORS.textSecondary });
       this.headlineValue = this.tilt.toFixed(2);
     }
     this.metrics = list;
@@ -472,8 +537,8 @@ struct ExperimentDetail {
           .width(7)
           .height(7)
           .borderRadius(999)
-          .backgroundColor(this.running ? COLORS.lime : COLORS.textMuted)
-        Text(this.running ? '采集中' : '待机')
+          .backgroundColor(this.running ? COLORS.lime : (this.streaming ? COLORS.blue : COLORS.textMuted))
+        Text(this.running ? '采集中' : (this.streaming ? '预览中' : '待机'))
           .fontSize(11)
           .fontColor(COLORS.textSecondary)
       }
@@ -515,7 +580,8 @@ struct ExperimentDetail {
       .alignItems(VerticalAlign.Bottom)
       .width('100%')
       Text(this.running ? `运行 ${this.formatClock(this.elapsed)} · ${this.samples} 样本` :
-        (this.lastMeta === undefined ? '点击开始，数据会自动保存' : `上次 ${this.lastMeta.samples} 样本`))
+        (this.streaming ? `实时预览 · ${this.samples} 样本` :
+          (this.lastMeta === undefined ? '点击开始，数据会自动保存' : `上次 ${this.lastMeta.samples} 样本`)))
         .fontSize(12)
         .fontColor(COLORS.textMuted)
         .width('100%')
@@ -657,7 +723,7 @@ struct ExperimentDetail {
           .margin({ bottom: 8 })
           .backgroundColor(COLORS.surfaceHigh)
           .borderRadius(14)
-        }, (item: Metric) => item.label)
+        }, (item: Metric) => `${item.label}|${item.value}`)
       }
       .width('100%')
     }

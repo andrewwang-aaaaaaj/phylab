@@ -12,6 +12,7 @@ import {
 import { ExperimentRouteParam, SensorRouteParam } from '../model/Routes';
 import { Recorder, SessionMeta } from '../services/Recorder';
 import { magnitude, SensorHub } from '../services/SensorHub';
+import { SetupGate } from '../services/SetupGate';
 
 const CATEGORIES: string[] = ['运动', '姿态', '电磁', '环境', '健康', '高级'];
 
@@ -21,7 +22,7 @@ struct Index {
   @State currentTab: number = 0;
   @State revision: number = 0;
   @State availableCount: number = 0;
-  @State previewValue: number = 9.81;
+  @State previewValue: number = 0;
   @State previewAxes: number[] = [0, 0, 0];
   @State previewHistory: number[] = [];
   @State sessions: SessionMeta[] = [];
@@ -31,24 +32,61 @@ struct Index {
   @State actionBusy: boolean = false;
   private hub: SensorHub = SensorHub.get();
   private recorder: Recorder = Recorder.get();
-  private previewPending: number = 9.81;
+  private previewPending: number = 0;
   private previewRaw: number[] = [0, 0, 0];
   private previewBuffer: number[] = [];
   private previewTimer: number = -1;
+  private previewRetryTimer: number = -1;
   private quickTimer: number = -1;
+  @State sensorScanning: boolean = true;
+  private sensorScanTimer: number = -1;
+  @State setupVisible: boolean = false;
+  @State setupStarting: boolean = false;
 
   aboutToAppear(): void {
-    this.refreshSensors();
-    this.loadHistory();
-    this.startPreview();
+    // The AppGallery system page handles consent. This app shows no second
+    // privacy page; the one-time page below only starts sensor detection.
+    this.loadSetup();
+  }
+
+  private async loadSetup(): Promise<void> {
+    let done: boolean = await SetupGate.load(this.context());
+    if (done) {
+      this.setupVisible = false;
+      this.startInitialSensors();
+    } else {
+      this.setupVisible = true;
+    }
+  }
+
+  private beginSensorCheck(): void {
+    if (this.setupStarting) {
+      return;
+    }
+    this.setupStarting = true;
+    SetupGate.markDone(this.context()).catch(() => {
+    });
+    this.setupVisible = false;
+    setTimeout(() => {
+      this.setupStarting = false;
+      this.startInitialSensors();
+    }, 300);
   }
 
   onPageShow(): void {
-    this.refreshSensors();
     this.loadHistory();
     if (this.currentTab === 0 && !this.quickRecording) {
       this.startPreview();
     }
+    this.scanSensors(0);
+  }
+
+  private startInitialSensors(): void {
+    this.loadHistory();
+    if (this.currentTab === 0 && !this.quickRecording) {
+      this.startPreview();
+    }
+    this.scanSensors(0);
   }
 
   onPageHide(): void {
@@ -57,11 +95,66 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    if (this.sensorScanTimer >= 0) {
+      clearTimeout(this.sensorScanTimer);
+      this.sensorScanTimer = -1;
+    }
     this.stopPreview();
     if (this.quickTimer >= 0) {
       clearInterval(this.quickTimer);
       this.quickTimer = -1;
     }
+  }
+
+  private canUseSensors(): boolean {
+    return true;
+  }
+
+  private scanSensors(attempt: number = 0): void {
+    if (this.sensorScanTimer >= 0) {
+      clearTimeout(this.sensorScanTimer);
+      this.sensorScanTimer = -1;
+    }
+    this.sensorScanning = true;
+    this.hub.refreshAsync().then((ok: boolean) => {
+      this.availableCount = this.availableCatalogCount();
+      this.revision++;
+      if (this.availableCount > 0) {
+        this.sensorScanning = false;
+        return;
+      }
+      if (attempt >= 10) {
+        this.sensorScanning = true;
+        this.sensorScanTimer = setTimeout(() => {
+          this.scanSensors(attempt + 1);
+        }, 2500);
+        return;
+      }
+      this.sensorScanTimer = setTimeout(() => {
+        this.scanSensors(attempt + 1);
+      }, 300 + attempt * 120);
+    }).catch(() => {
+      this.sensorScanning = false;
+    });
+  }
+
+  private availableExperiments(): ExperimentDef[] {
+    this.revision;
+    return EXPERIMENTS.filter((item: ExperimentDef) => {
+      return this.hub.isAvailable(findSensorDef(item.sensorKey).id);
+    });
+  }
+
+  private availableCategories(): string[] {
+    this.revision;
+    return CATEGORIES.filter((category: string) => {
+      return SENSOR_DEFS.some((item: SensorDef) => item.category === category && this.hub.isAvailable(item.id));
+    });
+  }
+
+  private availableSensors(category: string): SensorDef[] {
+    this.revision;
+    return SENSOR_DEFS.filter((item: SensorDef) => item.category === category && this.hub.isAvailable(item.id));
   }
 
   private refreshSensors(): void {
@@ -100,6 +193,12 @@ struct Index {
       }
     });
     if (!ok) {
+      if (this.previewRetryTimer < 0) {
+        this.previewRetryTimer = setTimeout(() => {
+          this.previewRetryTimer = -1;
+          this.startPreview();
+        }, 1200);
+      }
       return;
     }
     this.previewTimer = setInterval(() => {
@@ -113,6 +212,10 @@ struct Index {
     if (this.previewTimer >= 0) {
       clearInterval(this.previewTimer);
       this.previewTimer = -1;
+    }
+    if (this.previewRetryTimer >= 0) {
+      clearTimeout(this.previewRetryTimer);
+      this.previewRetryTimer = -1;
     }
     this.hub.stop(findSensorDef('acceleration').id);
   }
@@ -142,6 +245,9 @@ struct Index {
       this.stopPreview();
     }
     this.currentTab = index;
+    if (index === 1) {
+      this.scanSensors(0);
+    }
     if (index === 0 && !this.quickRecording) {
       this.startPreview();
     }
@@ -151,6 +257,9 @@ struct Index {
   }
 
   private openSensor(def: SensorDef): void {
+    if (!this.canUseSensors()) {
+      return;
+    }
     if (this.quickRecording) {
       this.toast('请先停止四通道记录，再打开传感器详情');
       return;
@@ -163,6 +272,9 @@ struct Index {
   }
 
   private openExperiment(def: ExperimentDef): void {
+    if (!this.canUseSensors()) {
+      return;
+    }
     if (this.quickRecording) {
       this.toast('请先停止四通道记录，再开始实验');
       return;
@@ -175,6 +287,9 @@ struct Index {
   }
 
   private startQuickRecord(): void {
+    if (!this.canUseSensors()) {
+      return;
+    }
     if (this.quickRecording) {
       return;
     }
@@ -486,7 +601,11 @@ struct Index {
   homeContent() {
     Scroll() {
       Column({ space: 0 }) {
-        this.header('PhyLab', '物理实验室', '离线', `${this.availableCount} 个传感器 · 实时读取`)
+        if (this.sensorScanning && this.availableCount === 0) {
+          this.header('PhyLab', '物理实验室', '离线', '正在识别本机传感器…')
+        } else {
+          this.header('PhyLab', '物理实验室', '离线', `${this.availableCount} 个传感器 · 实时读取`)
+        }
 
         Stack({ alignContent: Alignment.TopStart }) {
           Column() {
@@ -615,7 +734,7 @@ struct Index {
             .fontWeight(FontWeight.Bold)
             .letterSpacing(-0.3)
           Blank()
-          Text(`${EXPERIMENTS.length} 个实验`)
+          Text(`${this.availableExperiments().length} 个实验`)
             .fontSize(12)
             .fontColor(COLORS.textMuted)
         }
@@ -623,7 +742,7 @@ struct Index {
         .margin({ top: 30, bottom: 14 })
 
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-          ForEach(EXPERIMENTS, (def: ExperimentDef, index: number) => {
+          ForEach(this.availableExperiments(), (def: ExperimentDef, index: number) => {
             this.experimentCard(def, index)
           }, (def: ExperimentDef) => def.id)
         }
@@ -668,7 +787,11 @@ struct Index {
   sensorsContent() {
     Scroll() {
       Column() {
-        this.header('PhyLab', '传感器', '实时', `${this.availableCount} / ${SENSOR_DEFS.length} 可用`)
+        if (this.sensorScanning && this.availableCount === 0) {
+          this.header('PhyLab', '传感器', '实时', '正在识别本机传感器…')
+        } else {
+          this.header('PhyLab', '传感器', '实时', `${this.availableCount} / ${SENSOR_DEFS.length} 可用`)
+        }
 
         Text('HarmonyOS 通过 @ohos.sensor 向第三方应用开放的物理量与融合量。可用性由具体机型决定。')
           .fontSize(13)
@@ -677,7 +800,25 @@ struct Index {
           .width('100%')
           .margin({ top: 14 })
 
-        ForEach(CATEGORIES, (category: string) => {
+        if (this.availableCount === 0) {
+          Column({ space: 12 }) {
+            Text(this.sensorScanning ? '正在识别本机传感器…' : '暂未识别到传感器')
+              .fontSize(14)
+              .fontColor(COLORS.textSecondary)
+            Button('重新识别')
+              .fontSize(13)
+              .fontColor(COLORS.blue)
+              .backgroundColor(COLORS.surface)
+              .border({ width: 1, color: COLORS.line })
+              .onClick(() => {
+                this.scanSensors(0);
+              })
+          }
+          .width('100%')
+          .padding({ top: 40, bottom: 40 })
+        }
+
+        ForEach(this.availableCategories(), (category: string) => {
           Column() {
             Row({ space: 8 }) {
               Text(category)
@@ -685,7 +826,7 @@ struct Index {
                 .fontColor(COLORS.text)
                 .fontWeight(FontWeight.Bold)
               Blank()
-              Text(`${SENSOR_DEFS.filter((item: SensorDef) => item.category === category).length}`)
+              Text(`${this.availableSensors(category).length}`)
                 .fontSize(11)
                 .fontColor(COLORS.textMuted)
                 .padding({ left: 8, right: 8, top: 2, bottom: 2 })
@@ -695,7 +836,7 @@ struct Index {
             .width('100%')
             .margin({ top: 16, bottom: 2 })
             .alignItems(VerticalAlign.Center)
-            ForEach(SENSOR_DEFS.filter((item: SensorDef) => item.category === category), (def: SensorDef) => {
+            ForEach(this.availableSensors(category), (def: SensorDef) => {
               this.sensorRow(def)
             }, (def: SensorDef) => def.key)
           }
@@ -712,7 +853,7 @@ struct Index {
             .fontSize(13)
             .fontColor('#8A5A00')
             .fontWeight(FontWeight.Bold)
-          Text('华为手机对不同传感器采用差异化开放策略。环境温度、湿度、心率和霍尔等传感器常见于系统应用或穿戴设备，不一定向第三方应用注册。应用会实时读取系统传感器列表，不伪造数据。')
+          Text('当前页面只显示本机已经向第三方应用开放的传感器。不同机型、系统版本开放的硬件能力不同，未显示的传感器表示本机未提供，不是读取失败。')
             .fontSize(12)
             .fontColor('#6E5A2E')
             .lineHeight(19)
@@ -948,7 +1089,7 @@ struct Index {
             .strokeWidth(1)
             .color(COLORS.line)
           Column({ space: 4 }) {
-            Text(`${EXPERIMENTS.length}`)
+            Text(`${this.availableExperiments().length}`)
               .fontSize(32)
               .fontColor(COLORS.text)
               .fontWeight(FontWeight.Bold)
@@ -1082,6 +1223,42 @@ struct Index {
     .border({ width: { bottom: 1 }, color: COLORS.line })
   }
 
+  @Builder
+  setupGate() {
+    Column() {
+      Blank()
+      Text('开始检测传感器')
+        .fontSize(28)
+        .fontColor(COLORS.text)
+        .fontWeight(FontWeight.Bold)
+      Text('第一次使用，点击下方按钮后，应用会读取本机支持的传感器并开始实时预览。')
+        .fontSize(14)
+        .fontColor(COLORS.textSecondary)
+        .lineHeight(23)
+        .width('100%')
+        .margin({ top: 18 })
+      Text(this.setupStarting ? '正在检测…' : '检测传感器')
+        .fontSize(15)
+        .fontColor('#FFFFFF')
+        .fontWeight(FontWeight.Medium)
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .height(48)
+        .borderRadius(24)
+        .backgroundColor(COLORS.text)
+        .margin({ top: 26 })
+        .onClick(() => {
+          this.beginSensorCheck();
+        })
+      Blank()
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 28, right: 28, top: 40, bottom: 30 })
+    .backgroundColor(COLORS.bg)
+    .zIndex(100)
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
@@ -1110,6 +1287,10 @@ struct Index {
       .backgroundColor('#FFFFFF')
       .borderWidth({ top: 1 })
       .borderColor('#E5E5EA')
+
+      if (this.setupVisible) {
+        this.setupGate()
+      }
     }
     .width('100%')
     .height('100%')

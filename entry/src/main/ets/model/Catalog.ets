@@ -84,7 +84,7 @@ export const SENSOR_DEFS: SensorDef[] = [
     axes: ['X', 'Y', 'Z'],
     category: '运动',
     color: COLORS.cyan,
-    brief: '包含重力在内的三轴加速度，鸿蒙手机上采样率最高、最通用的传感器。',
+    brief: '包含重力在内的三轴加速度，手机上采样率最高、最通用的传感器。',
     uses: ['自由落体与碰撞冲击', '电梯、车辆加减速', '振动与机械故障初筛', '步态与运动强度'],
     professional: '以 100–200 Hz 采样可做短时振动频谱分析；配合高通滤波可分离线性加速度。手机安装姿态会改变坐标轴，实验前需固定手机并记录朝向。',
     permission: 'ohos.permission.ACCELEROMETER（安装时授予）',

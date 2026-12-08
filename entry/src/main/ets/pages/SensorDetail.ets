@@ -17,6 +17,7 @@ struct SensorDetail {
   @State elapsed: number = 0;
   @State samples: number = 0;
   @State permissionDenied: boolean = false;
+  @State permissionUnsupported: boolean = false;
   @State lastMeta: SessionMeta | undefined = undefined;
   @State chartMode: number = 0;
   @State sensorRate: number = 0;
@@ -24,6 +25,7 @@ struct SensorDetail {
   private hub: SensorHub = SensorHub.get();
   private recorder: Recorder = Recorder.get();
   private pendingValues: number[] = [];
+  private pageReadyForPermission: boolean = false;
   private pendingSeries: number[][] = [];
   private magnitudeSeries: number[] = [];
   private uiTimer: number = -1;
@@ -42,7 +44,17 @@ struct SensorDetail {
     }
     this.hub.refresh();
     this.available = this.hub.isAvailable(this.def.id);
-    this.prepareSensor();
+  }
+
+  onPageShow(): void {
+    if (this.pageReadyForPermission) {
+      return;
+    }
+    this.pageReadyForPermission = true;
+    // Request from the visible page, not from ability/window creation.
+    setTimeout(() => {
+      this.prepareSensor();
+    }, 300);
   }
 
   aboutToDisappear(): void {
@@ -70,8 +82,28 @@ struct SensorDetail {
       'ohos.permission.ACTIVITY_MOTION' : 'ohos.permission.READ_HEALTH_DATA';
     try {
       let manager = abilityAccessCtrl.createAtManager();
+      let tokenId: number = this.context().applicationInfo.accessTokenId;
+      let status: abilityAccessCtrl.GrantStatus =
+        manager.checkAccessTokenSync(tokenId, permission);
+      if (status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+        this.permissionUnsupported = false;
+        return true;
+      }
       let result = await manager.requestPermissionsFromUser(this.context(), [permission]);
-      return result.authResults.length > 0 && result.authResults[0] === 0;
+      if (result.authResults.length === 0) {
+        this.permissionUnsupported = true;
+        return false;
+      }
+      let code: number = result.authResults[0];
+      if (code === 0) {
+        this.permissionUnsupported = false;
+        return true;
+      }
+      if (code === 2) {
+        this.permissionUnsupported = true;
+        return false;
+      }
+      return false;
     } catch (err) {
       return false;
     }
@@ -82,9 +114,14 @@ struct SensorDetail {
     if (!this.available) {
       return;
     }
+    if (this.permissionUnsupported) {
+      return;
+    }
     let granted: boolean = await this.ensurePermission();
     if (!granted) {
-      this.permissionDenied = true;
+      if (!this.permissionUnsupported) {
+        this.permissionDenied = true;
+      }
       return;
     }
     this.startSensor();
@@ -599,6 +636,38 @@ struct SensorDetail {
               .fontColor('#6E5A2E')
               .lineHeight(19)
           }
+          .width('100%')
+          .padding(18)
+          .margin({ top: 18 })
+          .backgroundColor('#FFF8E6')
+          .borderRadius(20)
+        } else if (this.permissionUnsupported) {
+          Column({ space: 10 }) {
+            Text('本机不支持此权限')
+              .fontSize(17)
+              .fontColor('#8A5A00')
+              .fontWeight(FontWeight.Bold)
+            Text('当前设备未向第三方应用开放心率读取权限，因此无法订阅心率传感器。这不是应用崩溃；其他传感器和实验仍可正常使用。')
+              .fontSize(12)
+              .fontColor('#6E5A2E')
+              .lineHeight(19)
+            Text('返回')
+              .fontSize(13)
+              .fontColor('#FFFFFF')
+              .fontWeight(FontWeight.Medium)
+              .textAlign(TextAlign.Center)
+              .height(40)
+              .padding({ left: 18, right: 18 })
+              .borderRadius(999)
+              .backgroundColor(COLORS.text)
+              .onClick(() => {
+                try {
+                  router.back();
+                } catch (err) {
+                }
+              })
+          }
+          .alignItems(HorizontalAlign.Start)
           .width('100%')
           .padding(18)
           .margin({ top: 18 })

@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "把华为手机变成随身物理实验室"
+      "value": "离线传感器物理实验与数据记录"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "鸿蒙传感器实验与数据记录"
+      "value": "传感器实验与数据记录"
     },
     {
       "name": "EntryAbility_label",
-      "value": "鸿蒙物理实验室"
+      "value": "PhyLab"
     },
     {
       "name": "reason_activity",

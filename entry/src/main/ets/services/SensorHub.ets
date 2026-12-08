@@ -28,6 +28,21 @@ export class SensorHub {
     }
   }
 
+  async refreshAsync(): Promise<boolean> {
+    try {
+      this.sensorList = await sensor.getSensorList();
+      if (this.sensorList.length === 0) {
+        // Some HarmonyOS builds return an empty list until the sensor
+        // service has finished its first IPC; retry the sync path too.
+        this.refresh();
+      }
+      return this.sensorList.length > 0;
+    } catch (err) {
+      this.refresh();
+      return this.sensorList.length > 0;
+    }
+  }
+
   getList(): sensor.Sensor[] {
     return this.sensorList;
   }
@@ -144,6 +159,8 @@ export class SensorHub {
       this.listeners.set(def.id, listener);
       return true;
     } catch (err) {
+      this.activeIds.add(def.id);
+      this.stop(def.id);
       return false;
     }
   }
